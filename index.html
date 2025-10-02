@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Tetris</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: black;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+  }
+
+  canvas {
+    border: 1px solid white;
+  }
+
+  #preview {
+    width: 128px;
+    height: 128px;
+  }
+
+  #chart {
+    width: 320px;
+    height: 200px;
+  }
+  </style>
+</head>
+<body>
+<canvas width="320" height="640" id="game"></canvas>
+<canvas width="128" height="128" id="preview"></canvas>
+<canvas width="320" height="200" id="chart"></canvas>
+<script>
+// https://tetris.fandom.com/wiki/Tetris_Guideline
+
+// Wall kick data for J, L, S, T, Z tetrominos
+const wallKicksJLSZ = {
+  '0to1': [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+  '1to0': [[0, 0], [1, 0], [1, -1], [0, 2], [1, 2]],
+  '1to2': [[0, 0], [1, 0], [1, -1], [0, 2], [1, 2]],
+  '2to1': [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+  '2to3': [[0, 0], [1, 0], [1, 1], [0, -2], [1, -2]],
+  '3to2': [[0, 0], [-1, 0], [-1, -1], [0, 2], [-1, 2]],
+  '3to0': [[0, 0], [-1, 0], [-1, -1], [0, 2], [-1, 2]],
+  '0to3': [[0, 0], [1, 0], [1, 1], [0, -2], [1, -2]]
+};
+
+// Wall kick data for I tetromino
+const wallKicksI = {
+  '0to1': [[0, 0], [-2, 0], [1, 0], [-2, -1], [1, 2]],
+  '1to0': [[0, 0], [2, 0], [-1, 0], [2, 1], [-1, -2]],
+  '1to2': [[0, 0], [-1, 0], [2, 0], [-1, 2], [2, -1]],
+  '2to1': [[0, 0], [1, 0], [-2, 0], [1, -2], [-2, 1]],
+  '2to3': [[0, 0], [2, 0], [-1, 0], [2, 1], [-1, -2]],
+  '3to2': [[0, 0], [-2, 0], [1, 0], [-2, -1], [1, 2]],
+  '3to0': [[0, 0], [1, 0], [-2, 0], [1, -2], [-2, 1]],
+  '0to3': [[0, 0], [-1, 0], [2, 0], [-1, 2], [2, -1]]
+};
+
+// Sound effects (replace with local files for offline use, e.g., 'sounds/chime1.mp3')
+// For local hosting: 
+// 1. Create a 'sounds/' folder in the same directory as this HTML file.
+// 2. Download MP3 files (e.g., from Pixabay, Freesound with CC0 license, or custom).
+// 3. Update paths, e.g., new Audio('sounds/lineClear1.mp3').
+// Example files: chime1.mp3, chime2.mp3, chime3.mp3, chime4.mp3, thud.mp3, fanfare.mp3, gameover.mp3
+const sounds = {
+  lineClear1: new Audio('https://cdn.pixabay.com/audio/2023/08/07/audio_4a3b1b7b25.mp3'), // Chime for 1 line
+  lineClear2: new Audio('https://cdn.pixabay.com/audio/2023/08/07/audio_8f6b1b7b25.mp3'), // Chime for 2 lines
+  lineClear3: new Audio('https://cdn.pixabay.com/audio/2023/08/07/audio_9g7c1b7b25.mp3'), // Chime for 3 lines
+  lineClear4: new Audio('https://cdn.pixabay.com/audio/2023/08/07/audio_0h8d1b7b25.mp3'), // Chime for 4 lines
+  hardDrop: new Audio('https://cdn.pixabay.com/audio/2022/05/13/audio_3db3f8b7cb.mp3'), // Thud
+  levelUp: new Audio('https://cdn.pixabay.com/audio/2022/05/27/audio_1a2b3c4d5e.mp3'), // Fanfare
+  gameOver: new Audio('https://cdn.pixabay.com/audio/2022/05/27/audio_3f4b7a9f8b.mp3') // Sad trombone
+};
+
+// Track sound load status
+const soundLoadStatus = {};
+
+// Preload sounds and set volume
+function preloadSounds() {
+  Object.keys(sounds).forEach(key => {
+    soundLoadStatus[key] = false;
+    sounds[key].volume = 0.5; // Normalize volume
+    sounds[key].load();
+    sounds[key].addEventListener('canplaythrough', () => {
+      soundLoadStatus[key] = true;
+      console.log(`Sound loaded: ${key}`);
+    });
+    sounds[key].addEventListener('error', () => {
+      soundLoadStatus[key] = false;
+      const errorCode = sounds[key].error?.code || 'Unknown';
+      const errorMessage = sounds[key].error?.message || 'Unknown error';
+      console.warn(`Failed to load sound: ${key}, error code: ${errorCode}, message: ${errorMessage}`);
+    });
+  });
+}
+
+// Stop all sounds
+function stopAllSounds() {
+  Object.keys(sounds).forEach(key => {
+    try {
+      sounds[key].pause();
+      sounds[key].currentTime = 0;
+    } catch (e) {
+      console.warn(`Error stopping sound ${key}:`, e.message);
+    }
+  });
+}
+
+// Play a sound with error handling and fade-out for game over
+function playSound(sound, isGameOver = false) {
+  const key = Object.keys(sounds).find(k => sounds[k] === sound);
+  if (!soundLoadStatus[key]) {
+    console.warn(`Skipping sound playback for ${key}: not loaded`);
+    return;
+  }
+  try {
+    stopAllSounds(); // Prevent overlap
+    sound.currentTime = 0;
+    sound.volume = 0.5; // Ensure consistent volume
+    if (isGameOver) {
+      sound.play().then(() => {
+        // Fade out over 1 second
+        const fadeOut = setInterval(() => {
+          if (sound.volume > 0.1) {
+            sound.volume = Math.max(0.1, sound.volume - 0.1);
+          } else {
+            sound.pause();
+            sound.currentTime = 0;
+            sound.volume = 0.5; // Reset volume
+            clearInterval(fadeOut);
+          }
+        }, 100);
+      }).catch(e => console.warn(`Sound playback failed for ${key}:`, e.message));
+    } else {
+      sound.play().catch(e => console.warn(`Sound playback failed for ${key}:`, e.message));
+    }
+  } catch (e) {
+    console.warn(`Sound playback error for ${key}:`, e.message);
+  }
+}
+
+// Logo setup (replace with local file, e.g., 'images/tetris-logo.png')
+// For local hosting:
+// 1. Create an 'images/' folder in the same directory as this HTML file.
+// 2. Place your logo image (PNG/JPG, ideally 100x50 pixels) in the folder.
+// 3. Update the path, e.g., new Image().src = 'images/tetris-logo.png'.
+const logo = new Image();
+logo.src = 'https://via.placeholder.com/100x50.png?text=Tetris+Logo';
+let logoLoaded = false;
+logo.onload = () => {
+  console.log('Logo loaded successfully');
+  logoLoaded = true;
+};
+logo.onerror = () => {
+  console.warn('Failed to load logo image');
+  logoLoaded = false;
+};
+
+// get a random integer between the range of [min,max]
+function getRandomInt(min, max) {
+  min = Math.ceil(min);
+  max = Math.floor(max);
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+// generate a new tetromino sequence
+function generateSequence() {
+  console.log('Generating sequence');
+  const sequence = ['I', 'J', 'L', 'O', 'S', 'T', 'Z'];
+  tetrominoSequence.push(...sequence.sort(() => Math.random() - 0.5));
+}
+
+// get the next tetromino in the sequence
+function getNextTetromino() {
+  console.log('Getting next tetromino, sequence length:', tetrominoSequence.length);
+  if (tetrominoSequence.length === 0) {
+    generateSequence();
+  }
+
+  const name = tetrominoSequence.pop();
+  const matrix = tetrominos[name];
+  const col = playfield[0].length / 2 - Math.ceil(matrix[0].length / 2);
+  const row = name === 'I' ? -1 : -2;
+
+  return {
+    name: name,
+    matrix: matrix,
+    row: row,
+    col: col,
+    rotation: 0
+  };
+}
+
+// peek at the next tetromino without removing it
+function peekNextTetromino() {
+  console.log('Peeking next tetromino');
+  if (tetrominoSequence.length === 0) {
+    generateSequence();
+  }
+  return tetrominos[tetrominoSequence[tetrominoSequence.length - 1]];
+}
+
+// rotate an NxN matrix 90deg
+function rotate(matrix) {
+  console.log('Rotating matrix');
+  const N = matrix.length - 1;
+  const result = matrix.map((row, i) =>
+    row.map((val, j) => matrix[N - j][i])
+  );
+  return result;
+}
+
+// check if the new matrix/row/col is valid
+function isValidMove(matrix, cellRow, cellCol) {
+  for (let row = 0; row < matrix.length; row++) {
+    for (let col = 0; col < matrix[row].length; col++) {
+      if (matrix[row][col] && (
+          cellCol + col < 0 ||
+          cellCol + col >= playfield[0].length ||
+          cellRow + row >= playfield.length ||
+          playfield[cellRow + row][cellCol + col])
+        ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// calculate lines required for the next level
+function getLinesForNextLevel(currentLevel) {
+  return Math.ceil(currentLevel * 5);
+}
+
+// calculate cumulative lines needed for a given level
+function getCumulativeLinesForLevel(targetLevel) {
+  let total = 0;
+  for (let i = 1; i < targetLevel; i++) {
+    total += getLinesForNextLevel(i);
+  }
+  return total;
+}
+
+// place the tetromino on the playfield
+function placeTetromino(isHardDrop = false) {
+  console.log('Placing tetromino:', tetromino.name, 'isHardDrop:', isHardDrop);
+  if (isHardDrop) {
+    playSound(sounds.hardDrop);
+  }
+
+  for (let row = 0; row < tetromino.matrix.length; row++) {
+    for (let col = 0; col < tetromino.matrix[row].length; col++) {
+      if (tetromino.matrix[row][col]) {
+        if (tetromino.row + row < 0) {
+          return showGameOver();
+        }
+        playfield[tetromino.row + row][tetromino.col + col] = tetromino.name;
+      }
+    }
+  }
+
+  let linesCleared = 0;
+  for (let row = playfield.length - 1; row >= 0; ) {
+    if (playfield[row].every(cell => !!cell)) {
+      linesCleared++;
+      for (let r = row; r >= 0; r--) {
+        for (let c = 0; c < playfield[r].length; c++) {
+          playfield[r][c] = playfield[r-1][c];
+        }
+      }
+    } else {
+      row--;
+    }
+  }
+
+  if (linesCleared > 0) {
+    console.log('Lines cleared:', linesCleared);
+    totalLinesCleared += linesCleared;
+    let newLevel = level;
+    while (totalLinesCleared >= getCumulativeLinesForLevel(newLevel + 1)) {
+      newLevel++;
+    }
+    if (newLevel > level) {
+      level = newLevel;
+      framesPerDrop = Math.max(5, Math.floor(35 / (1 + level * 0.1)));
+      console.log('Level up to:', level, 'Frames per drop:', framesPerDrop);
+      playSound(sounds.levelUp);
+    }
+    // Play line clear sounds sequentially
+    const playLineClearSound = (lineCount, index = 1) => {
+      if (index > lineCount) return;
+      setTimeout(() => {
+        switch (index) {
+          case 1: playSound(sounds.lineClear1); break;
+          case 2: playSound(sounds.lineClear2); break;
+          case 3: playSound(sounds.lineClear3); break;
+          case 4: playSound(sounds.lineClear4); break;
+        }
+      }, (index - 1) * 100); // 100ms delay per line
+    };
+    switch (linesCleared) {
+      case 1: score += 40; linesClearedCount[0]++; playLineClearSound(1); break;
+      case 2: score += 100; linesClearedCount[1]++; playLineClearSound(2); break;
+      case 3: score += 300; linesClearedCount[2]++; playLineClearSound(3); break;
+      case 4: score += 1200; linesClearedCount[3]++; playLineClearSound(4); break;
+    }
+  }
+
+  tetromino = getNextTetromino();
+}
+
+// show the game over screen
+function showGameOver() {
+  console.log('Game over, score:', score, 'highScore:', highScore, 'level:', level);
+  cancelAnimationFrame(rAF);
+  gameOver = true;
+  highScore = Math.max(highScore, score);
+  localStorage.setItem('tetrisHighScore', highScore);
+  playSound(sounds.gameOver, true); // Fade out game over sound
+  drawChart();
+  context.fillStyle = 'black';
+  context.globalAlpha = 0.75;
+  context.fillRect(0, canvas.height / 2 - 100, canvas.width, 200); // Adjusted for logo
+  context.globalAlpha = 1;
+  context.fillStyle = 'white';
+  context.font = '36px monospace';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  if (logoLoaded) {
+    context.drawImage(logo, canvas.width / 2 - 50, canvas.height / 2 - 80, 100, 50);
+  } else {
+    context.font = '24px monospace';
+    context.fillText('Tetris Logo', canvas.width / 2, canvas.height / 2 - 80);
+    context.font = '36px monospace';
+  }
+  context.fillText('GAME OVER!', canvas.width / 2, canvas.height / 2);
+  context.fillText('PRESS S TO RESTART', canvas.width / 2, canvas.height / 2 + 40);
+}
+
+// show paused screen
+function showPaused() {
+  console.log('Game paused');
+  context.fillStyle = 'black';
+  context.globalAlpha = 0.75;
+  context.fillRect(0, canvas.height / 2 - 80, canvas.width, 160); // Adjusted for logo
+  context.globalAlpha = 1;
+  context.fillStyle = 'white';
+  context.font = '36px monospace';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  if (logoLoaded) {
+    context.drawImage(logo, canvas.width / 2 - 50, canvas.height / 2 - 60, 100, 50);
+  } else {
+    context.font = '24px monospace';
+    context.fillText('Tetris Logo', canvas.width / 2, canvas.height / 2 - 60);
+    context.font = '36px monospace';
+  }
+  context.fillText('PAUSED', canvas.width / 2, canvas.height / 2 + 20);
+}
+
+// show start screen
+function showStartScreen() {
+  console.log('Showing start screen');
+  context.fillStyle = 'black';
+  context.globalAlpha = 0.75;
+  context.fillRect(0, canvas.height / 2 - 80, canvas.width, 160); // Adjusted for logo
+  context.globalAlpha = 1;
+  context.fillStyle = 'white';
+  context.font = '36px monospace';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  if (logoLoaded) {
+    context.drawImage(logo, canvas.width / 2 - 50, canvas.height / 2 - 60, 100, 50);
+  } else {
+    context.font = '24px monospace';
+    context.fillText('Tetris Logo', canvas.width / 2, canvas.height / 2 - 60);
+    context.font = '36px monospace';
+  }
+  context.fillText('PRESS S TO START', canvas.width / 2, canvas.height / 2 + 20);
+}
+
+// draw the next tetromino in the preview canvas
+function drawPreview() {
+  previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  const matrix = peekNextTetromino();
+  const name = tetrominoSequence[tetrominoSequence.length - 1];
+  previewContext.fillStyle = colors[name];
+  const offset = name === 'O' ? 1 : 0;
+  for (let row = 0; row < matrix.length; row++) {
+    for (let col = 0; col < matrix[row].length; col++) {
+      if (matrix[row][col]) {
+        previewContext.fillRect((col + offset) * grid, (row + offset) * grid, grid-1, grid-1);
+      }
+    }
+  }
+}
+
+// calculate the ghost piece's landing position
+function getGhostPosition(matrix, startRow, col) {
+  let ghostRow = startRow;
+  while (isValidMove(matrix, ghostRow + 1, col)) {
+    ghostRow++;
+  }
+  return ghostRow;
+}
+
+// draw the ghost piece
+function drawGhost() {
+  if (!tetromino || paused || gameStarted === false) return;
+  const ghostRow = getGhostPosition(tetromino.matrix, tetromino.row, tetromino.col);
+  context.fillStyle = colors[tetromino.name];
+  context.globalAlpha = 0.3;
+  for (let row = 0; row < tetromino.matrix.length; row++) {
+    for (let col = 0; col < tetromino.matrix[row].length; col++) {
+      if (tetromino.matrix[row][col]) {
+        context.fillRect((tetromino.col + col) * grid, (ghostRow + row) * grid, grid-1, grid-1);
+      }
+    }
+  }
+  context.globalAlpha = 1;
+}
+
+// draw the chart
+let chartInstance = null;
+function drawChart() {
+  console.log('Drawing chart with data:', linesClearedCount);
+  if (typeof Chart === 'undefined') {
+    console.warn('Chart.js not loaded, displaying fallback');
+    chartContext.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+    chartContext.fillStyle = '#FFFFFF';
+    context.font = '16px monospace';
+    chartContext.textAlign = 'center';
+    chartContext.fillText('Chart.js not loaded', chartCanvas.width / 2, chartCanvas.height / 2);
+    return;
+  }
+
+  if (chartInstance) {
+    chartInstance.destroy();
+  }
+
+  chartInstance = new Chart(chartCanvas, {
+    type: 'bar',
+    data: {
+      labels: ['1 Line', '2 Lines', '3 Lines', '4 Lines'],
+      datasets: [{
+        label: 'Lines Cleared Distribution',
+        data: linesClearedCount,
+        backgroundColor: ['#36A2EB', '#FFCE56', '#FF6384', '#4BC0C0'],
+        borderColor: ['#2A80B9', '#D4A017', '#C9302C', '#3A9D9D'],
+        borderWidth: 1
+      }]
+    },
+    options: {
+      responsive: false,
+      scales: {
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'Number of Times Cleared', color: '#FFFFFF' },
+          ticks: { stepSize: 1, color: '#FFFFFF' },
+          grid: { color: '#555555' }
+        },
+        x: {
+          title: { display: true, text: 'Lines Cleared per Move', color: '#FFFFFF' },
+          ticks: { color: '#FFFFFF' },
+          grid: { color: '#555555' }
+        }
+      },
+      plugins: {
+        legend: { labels: { color: '#FFFFFF' } },
+        title: { display: true, text: 'Lines Cleared Distribution', color: '#FFFFFF' }
+      }
+    }
+  });
+}
+
+const canvas = document.getElementById('game');
+const context = canvas.getContext('2d');
+const previewCanvas = document.getElementById('preview');
+const previewContext = previewCanvas.getContext('2d');
+const chartCanvas = document.getElementById('chart');
+const chartContext = chartCanvas.getContext('2d');
+const grid = 32;
+const tetrominoSequence = [];
+const playfield = [];
+
+for (let row = -2; row < 20; row++) {
+  playfield[row] = [];
+  for (let col = 0; col < 10; col++) {
+    playfield[row][col] = 0;
+  }
+}
+
+const tetrominos = {
+  'I': [[0,0,0,0], [1,1,1,1], [0,0,0,0], [0,0,0,0]],
+  'J': [[1,0,0], [1,1,1], [0,0,0]],
+  'L': [[0,0,1], [1,1,1], [0,0,0]],
+  'O': [[1,1], [1,1]],
+  'S': [[0,1,1], [1,1,0], [0,0,0]],
+  'Z': [[1,1,0], [0,1,1], [0,0,0]],
+  'T': [[0,1,0], [1,1,1], [0,0,0]]
+};
+
+const colors = {
+  'I': 'cyan',
+  'O': 'yellow',
+  'T': 'purple',
+  'S': 'green',
+  'Z': 'red',
+  'J': 'blue',
+  'L': 'orange'
+};
+
+let count = 0;
+let tetromino = null;
+let rAF = null;
+let gameOver = false;
+let score = 0;
+let highScore = localStorage.getItem('tetrisHighScore') || 0;
+let paused = false;
+let gameStarted = false;
+let linesClearedCount = [0, 0, 0, 0];
+let totalLinesCleared = 0;
+let level = 1;
+let framesPerDrop = 35;
+
+// Preload sounds
+preloadSounds();
+
+// game loop
+function loop() {
+  console.log('Game loop running, gameStarted:', gameStarted, 'paused:', paused, 'level:', level);
+  rAF = requestAnimationFrame(loop);
+  context.clearRect(0,0,canvas.width,canvas.height);
+
+  // draw the playfield
+  for (let row = 0; row < 20; row++) {
+    for (let col = 0; col < 10; col++) {
+      if (playfield[row][col]) {
+        const name = playfield[row][col];
+        context.fillStyle = colors[name];
+        context.fillRect(col * grid, row * grid, grid-1, grid-1);
+      }
+    }
+  }
+
+  // Draw the score, high score, level, and lines to next level
+  const linesToNextLevel = getCumulativeLinesForLevel(level + 1) - totalLinesCleared;
+  context.fillStyle = 'white';
+  context.font = '18px monospace';
+  context.textAlign = 'left';
+  context.textBaseline = 'top';
+  context.fillText('Score: ' + score, grid, grid);
+  context.fillText('High Score: ' + highScore, grid, grid + 20);
+  context.fillText('Level: ' + level, grid, grid + 40);
+  context.fillText('Lines to Next: ' + linesToNextLevel, grid, grid + 60);
+
+  // draw the active tetromino and ghost piece
+  if (tetromino && !paused && gameStarted) {
+    drawGhost();
+
+    if (++count > framesPerDrop) {
+      tetromino.row++;
+      count = 0;
+      if (!isValidMove(tetromino.matrix, tetromino.row, tetromino.col)) {
+        tetromino.row--;
+        placeTetromino();
+      }
+    }
+
+    context.fillStyle = colors[tetromino.name];
+    for (let row = 0; row < tetromino.matrix.length; row++) {
+      for (let col = 0; col < tetromino.matrix[row].length; col++) {
+        if (tetromino.matrix[row][col]) {
+          context.fillRect((tetromino.col + col) * grid, (tetromino.row + row) * grid, grid-1, grid-1);
+        }
+      }
+    }
+  }
+
+  if (gameStarted) {
+    drawPreview();
+  }
+
+  if (!gameStarted) {
+    showStartScreen();
+  }
+
+  if (paused && gameStarted) {
+    showPaused();
+  }
+}
+
+// reset the game state
+function resetGame() {
+  console.log('Resetting game');
+  gameOver = false;
+  paused = false;
+  score = 0;
+  linesClearedCount = [0, 0, 0, 0];
+  totalLinesCleared = 0;
+  level = 1;
+  framesPerDrop = 35;
+  tetrominoSequence.length = 0;
+  for (let row = -2; row < 20; row++) {
+    for (let col = 0; col < 10; col++) {
+      playfield[row][col] = 0;
+    }
+  }
+  tetromino = getNextTetromino();
+  gameStarted = true;
+  if (chartInstance) {
+    chartInstance.destroy();
+  }
+  chartContext.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+  rAF = requestAnimationFrame(loop);
+}
+
+// listen to keyboard events
+document.addEventListener('keydown', function(e) {
+  console.log('Key pressed:', e.which);
+  if (e.which === 83 && (!gameStarted || gameOver)) {
+    resetGame();
+    return;
+  }
+
+  if (gameOver || !gameStarted) return;
+
+  if (e.which === 80) {
+    paused = !paused;
+    if (paused) {
+      cancelAnimationFrame(rAF);
+      showPaused();
+    } else {
+      rAF = requestAnimationFrame(loop);
+    }
+    return;
+  }
+
+  if (paused) return;
+
+  if (e.which === 37 || e.which === 39) {
+    const col = e.which === 37 ? tetromino.col - 1 : tetromino.col + 1;
+    if (isValidMove(tetromino.matrix, tetromino.row, col)) {
+      tetromino.col = col;
+    }
+  }
+
+  if (e.which === 38) {
+    const matrix = rotate(tetromino.matrix);
+    const nextRotation = (tetromino.rotation + 1) % 4;
+    const rotationKey = `${tetromino.rotation}to${nextRotation}`;
+    let wallKicks = tetromino.name === 'I' ? wallKicksI[rotationKey] : 
+                    tetromino.name === 'O' ? [[0, 0]] : wallKicksJLSZ[rotationKey];
+
+    let success = false;
+    for (let [offsetCol, offsetRow] of wallKicks) {
+      if (isValidMove(matrix, tetromino.row + offsetRow, tetromino.col + offsetCol)) {
+        tetromino.matrix = matrix;
+        tetromino.row += offsetRow;
+        tetromino.col += offsetCol;
+        tetromino.rotation = nextRotation;
+        console.log('Rotation successful with offset:', offsetCol, offsetRow);
+        success = true;
+        break;
+      }
+    }
+    if (!success) {
+      console.log('Rotation failed, no valid wall kick');
+    }
+  }
+
+  if (e.which === 40) {
+    const row = tetromino.row + 1;
+    if (!isValidMove(tetromino.matrix, row, tetromino.col)) {
+      tetromino.row = row - 1;
+      placeTetromino();
+      return;
+    }
+    tetromino.row = row;
+  }
+
+  if (e.which === 32) {
+    while (isValidMove(tetromino.matrix, tetromino.row + 1, tetromino.col)) {
+      tetromino.row++;
+    }
+    placeTetromino(true);
+  }
+});
+
+// Initialize with start screen
+showStartScreen();
+</script>
+</body>
+</html>
